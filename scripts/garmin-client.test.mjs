@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fetchGarminActivities, GarminError, normalizeGarminActivity } from './garmin-client.mjs';
+import { fetchGarminActivities, fetchGarminHrv, GarminError, normalizeGarminActivity } from './garmin-client.mjs';
 
 const activity = {
   activityId: 123,
@@ -74,4 +74,38 @@ test('surfaces authentication and malformed activity errors', async () => {
     ? reply('token')
     : reply('{}')), /invalid page/);
   await assert.rejects(fetchGarminActivities('', async () => reply('')), /not configured/);
+});
+
+test('loads 28 HRV dates and retains readings without a baseline', async () => {
+  const paths = [];
+  const result = await fetchGarminHrv('key', '2026-01-28', async (path, options) => {
+    paths.push(path);
+    if (paths.length === 1) return reply('token');
+    assert.equal(options.headers.Authorization, 'Bearer token');
+    const date = path.slice(-10);
+    if (date === '2026-01-27') return reply(JSON.stringify({ hrvSummary: null }));
+    return reply(JSON.stringify({ hrvSummary: {
+      calendarDate: date, lastNightAvg: 50, weeklyAvg: 55,
+      baseline: date === '2026-01-26' ? null : { balancedLow: 45, balancedUpper: 65 }
+    } }));
+  });
+  assert.equal(paths.length, 29);
+  assert.equal(result.entries.length, 27);
+  assert.equal(result.rangeStart, '2026-01-01');
+  assert.equal(result.rangeEnd, '2026-01-28');
+  assert.equal(result.entries.find(entry => entry.date === '2026-01-26').referenceLow, null);
+  assert.equal(result.entries.at(-1).referenceHigh, 65);
+});
+
+test('surfaces HRV rate limits and mismatched dates', async () => {
+  let calls = 0;
+  await assert.rejects(fetchGarminHrv('key', '2026-01-28', async () => {
+    calls++;
+    return calls === 1 ? reply('token') : reply('', 429, { 'retry-after': '30' });
+  }), error => error.status === 429 && error.retryAfter === '30');
+  assert.equal(calls, 5);
+  calls = 0;
+  await assert.rejects(fetchGarminHrv('key', '2026-01-28', async () => ++calls === 1
+    ? reply('token') : reply(JSON.stringify({ hrvSummary: { calendarDate: '2000-01-01', lastNightAvg: 50 } }))), /date does not match/);
+  await assert.rejects(fetchGarminHrv('key', '2026-02-31'), /Invalid HRV end date/);
 });

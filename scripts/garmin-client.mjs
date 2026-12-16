@@ -105,7 +105,7 @@ export function normalizeGarminActivity(activity) {
   };
 }
 
-export async function fetchGarminActivities(key, request = requestGarmin) {
+export async function exchangeGarminToken(key, request = requestGarmin) {
   if (!key?.trim()) throw new GarminError('GARMIN_API_KEY is not configured', 503);
   const auth = await request('/personalapitoken-service/personal-api/personal-api-key/token', {
     method: 'POST',
@@ -116,11 +116,15 @@ export async function fetchGarminActivities(key, request = requestGarmin) {
     ? parseJson(auth.body, 'authentication') : auth.body.trim();
   const token = typeof tokenData === 'string' ? tokenData : tokenData?.access_token ?? tokenData?.accessToken;
   if (typeof token !== 'string' || !token.trim()) throw new GarminError('Garmin authentication: unrecognized token');
+  return token.trim();
+}
 
+export async function fetchGarminActivities(key, request = requestGarmin) {
+  const token = await exchangeGarminToken(key, request);
   const activities = [];
   for (let start = 0; start < MAX_ACTIVITIES; start += PAGE_SIZE) {
     const response = await request(`/activitylist-service/activities/search/activities?start=${start}&limit=${PAGE_SIZE}`, {
-      headers: { Authorization: `Bearer ${token.trim()}`, Accept: 'application/json' }
+      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' }
     });
     checkResponse(response, 'activities');
     const page = parseJson(response.body, 'activities');
@@ -129,4 +133,45 @@ export async function fetchGarminActivities(key, request = requestGarmin) {
     if (page.length < PAGE_SIZE) break;
   }
   return { activities, limitReached: activities.length === MAX_ACTIVITIES };
+}
+
+export async function fetchGarminHrv(key, endDate, request = requestGarmin) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(endDate)) throw new GarminError('Invalid HRV end date', 400);
+  const end = new Date(`${endDate}T00:00:00Z`);
+  if (!Number.isFinite(end.getTime()) || end.toISOString().slice(0, 10) !== endDate) {
+    throw new GarminError('Invalid HRV end date', 400);
+  }
+  const token = await exchangeGarminToken(key, request);
+  const entries = [];
+  for (let offset = 0; offset < 28; offset += 4) {
+    const batch = await Promise.all(Array.from({ length: 4 }, async (_, index) => {
+      const date = new Date(end.getTime() - (offset + index) * 86400000).toISOString().slice(0, 10);
+      const response = await request(`/hrv-service/hrv/${date}`, {
+        headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' }
+      });
+      checkResponse(response, 'HRV');
+      const data = parseJson(response.body, 'HRV');
+      if (!data || typeof data !== 'object' || Array.isArray(data)) {
+        throw new GarminError('Garmin HRV: invalid response');
+      }
+      const summary = data.hrvSummary;
+      if (!summary || !Number.isFinite(summary.lastNightAvg) || summary.lastNightAvg <= 0) return null;
+      if (summary.calendarDate && summary.calendarDate !== date) {
+        throw new GarminError('Garmin HRV: response date does not match request');
+      }
+      const low = summary.baseline?.balancedLow;
+      const high = summary.baseline?.balancedUpper;
+      const hasBaseline = Number.isFinite(low) && Number.isFinite(high) && low > 0 && high >= low;
+      return {
+        date,
+        nightly: summary.lastNightAvg,
+        avg7: Number.isFinite(summary.weeklyAvg) && summary.weeklyAvg > 0 ? summary.weeklyAvg : null,
+        referenceLow: hasBaseline ? low : null,
+        referenceHigh: hasBaseline ? high : null
+      };
+    }));
+    entries.push(...batch.filter(Boolean));
+  }
+  entries.sort((a, b) => a.date.localeCompare(b.date));
+  return { entries, rangeStart: entries[0]?.date || null, rangeEnd: entries.at(-1)?.date || null };
 }

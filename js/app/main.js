@@ -609,7 +609,7 @@ document.addEventListener('DOMContentLoaded', () => {
             showLoading('Finalizing UI...', progress, elapsed());
 
             setupDashboard(allActivities);
-            if (garminMode) document.getElementById('athlete-name').textContent = 'StravaStats · Garmin test';
+            if (garminMode) document.getElementById('athlete-name').textContent = 'StravaStats · Garmin';
             loadFilterState();
             populateGearFilters();
             renderRunAnalysisTab(allActivities, dateFilterFrom, dateFilterTo, runGearFilter, runRollingWindow);
@@ -675,7 +675,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (demoButton) demoButton.addEventListener('click', () => {
         loginWithDemo(initializeApp);
     });
-    if (garminButton && window.location.hostname === '127.0.0.1') {
+    if (garminButton) {
         garminButton.classList.remove('hidden');
         garminNote?.classList.remove('hidden');
         garminButton.addEventListener('click', async () => {

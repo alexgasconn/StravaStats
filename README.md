@@ -358,6 +358,8 @@ npm run dev
 
 Then open the local URL printed by the dev server and authenticate with Strava. To browse without a Strava account, click the demo button in the connect screen (`js/demo/index.js` sets `localStorage('strava_demo_mode')='true'` and generates ~250 synthetic activities). See [LOCAL_SETUP.md](LOCAL_SETUP.md) for the full Strava OAuth setup and troubleshooting checklist.
 
+To connect Garmin, add `GARMIN_API_KEY` to `.env.local` and choose **Connect with Garmin**. The dashboard loads 28 days of HRV and the published Google Sheet's weight history, caching both in the browser for one hour. Garmin activity detail and GPS imports are not yet supported.
+
 ### Recommended local setup sequence
 
 1. Create or configure your Strava developer application with the correct redirect URL.
@@ -375,6 +377,11 @@ For production deployment on Vercel:
 2. Configure the same Strava environment variables.
 3. Ensure the Strava redirect URI matches the deployed domain.
 4. Deploy and validate OAuth login, token refresh, and route rewrites.
+
+For Garmin, also configure `GARMIN_API_KEY` in the relevant Vercel environment
+and redeploy. The Garmin and weight API routes are public and have no user
+authentication; the key remains server-side, but anyone can read their data.
+Do not deploy private health or activity data without access protection.
 
 ## Data Engineering Details
 

@@ -3,7 +3,6 @@ import { readFile, stat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { fetchGarminActivities, GarminError } from './garmin-client.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -137,28 +136,6 @@ async function handleApi(req, res, url) {
   if (!apiName || apiName.includes('/') || apiName.includes('..')) {
     res.writeHead(404, { 'content-type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify({ error: 'API route not found' }));
-    return;
-  }
-
-  if (apiName === 'garmin-activities') {
-    const expectedOrigin = `http://127.0.0.1:${port}`;
-    if (req.method !== 'POST' || req.headers.host !== `127.0.0.1:${port}` ||
-        req.headers.origin !== expectedOrigin || req.headers['content-type'] !== 'application/json') {
-      res.writeHead(403, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-      res.end(JSON.stringify({ error: 'Garmin is available only from the local application' }));
-      return;
-    }
-    try {
-      const result = await fetchGarminActivities(process.env.GARMIN_API_KEY);
-      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-      res.end(JSON.stringify(result));
-    } catch (error) {
-      console.error('[api:garmin-activities]', error.message);
-      const headers = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' };
-      if (error instanceof GarminError && error.retryAfter) headers['retry-after'] = error.retryAfter;
-      res.writeHead(error instanceof GarminError ? error.status : 502, headers);
-      res.end(JSON.stringify({ error: error instanceof GarminError ? error.message : 'Garmin connection failed' }));
-    }
     return;
   }
 

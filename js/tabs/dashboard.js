@@ -1,4 +1,6 @@
 import * as utils from './utils.js';
+import { isDemoMode } from '../demo/index.js';
+import { fetchDashboardHrv, fetchDashboardWeight } from '../services/dashboard-health.js';
 
 let selectedRangeDays = 'alltime'; // default to All Time
 let customDateFromIso = null;
@@ -8,7 +10,11 @@ let lastActivitiesRef = null;
 let tssUnit = 'tss'; // unit for TSS chart: 'tss', 'activities', or 'hours'
 let acuteLoadBandMode = 'aggressive'; // always aggressive, no user selection
 let readinessTimelineMetric = 'readiness';
-const READINESS_HRV_STORAGE_KEY = 'dashboard_readiness_hrv';
+let healthRequestId = 0;
+let dashboardHealth = {
+    hrv: { status: 'idle', data: null, error: null },
+    weight: { status: 'idle', data: null, error: null }
+};
 let dashboardRenderContext = {
     allActivities: [],
     dateFilterFrom: null,
@@ -31,311 +37,9 @@ function toLocalYMD(date) {
     return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 }
 
-function normalizeTextToken(value = '') {
-    return value
-        .toString()
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .trim()
-        .toLowerCase();
-}
-
-function splitCsvLine(line, delimiter) {
-    const values = [];
-    let current = '';
-    let inQuotes = false;
-
-    for (let index = 0; index < line.length; index++) {
-        const char = line[index];
-        const next = line[index + 1];
-
-        if (char === '"') {
-            if (inQuotes && next === '"') {
-                current += '"';
-                index++;
-            } else {
-                inQuotes = !inQuotes;
-            }
-            continue;
-        }
-
-        if (char === delimiter && !inQuotes) {
-            values.push(current.trim());
-            current = '';
-            continue;
-        }
-
-        current += char;
-    }
-
-    values.push(current.trim());
-    return values;
-}
-
-function detectCsvDelimiter(line = '') {
-    const candidates = [',', ';', '\t'];
-    let best = ',';
-    let bestCount = -1;
-
-    candidates.forEach(delimiter => {
-        const count = splitCsvLine(line, delimiter).length;
-        if (count > bestCount) {
-            best = delimiter;
-            bestCount = count;
-        }
-    });
-
-    return best;
-}
-
-function parseLooseNumber(value) {
-    if (value == null) return null;
-    const cleaned = String(value)
-        .trim()
-        .replace(/\s+/g, '')
-        .replace(/[^\d,.-]/g, '');
-    if (!cleaned) return null;
-
-    const normalized = cleaned.includes(',') && cleaned.includes('.')
-        ? cleaned.replace(/,/g, '')
-        : cleaned.replace(',', '.');
-
-    const parsed = Number.parseFloat(normalized);
-    return Number.isFinite(parsed) ? parsed : null;
-}
-
-function parseHrvRange(value) {
-    if (!value) return null;
-    const matches = String(value).match(/-?\d+(?:[.,]\d+)?/g);
-    if (!matches || matches.length < 2) return null;
-
-    const low = parseLooseNumber(matches[0]);
-    const high = parseLooseNumber(matches[1]);
-    if (!Number.isFinite(low) || !Number.isFinite(high)) return null;
-
-    return {
-        low: Math.min(low, high),
-        high: Math.max(low, high)
-    };
-}
-
-function getHrvMonthIndex(token) {
-    const normalized = normalizeTextToken(token).replace('.', '');
-    const monthMap = {
-        jan: 0, january: 0, enero: 0, ene: 0, janvier: 0, janv: 0, janeiro: 0, gennaio: 0,
-        feb: 1, february: 1, febrero: 1, fevrier: 1, fevr: 1, fevereiro: 1, febbraio: 1,
-        mar: 2, march: 2, marzo: 2, mars: 2,
-        apr: 3, april: 3, abril: 3, avr: 3, avril: 3,
-        may: 4, mayo: 4, mai: 4, maggio: 4,
-        jun: 5, june: 5, junio: 5, juin: 5, giugno: 5,
-        jul: 6, july: 6, julio: 6, juillet: 6, luglio: 6,
-        aug: 7, august: 7, agosto: 7, aout: 7, ago: 7,
-        sep: 8, sept: 8, september: 8, septiembre: 8, setembro: 8, septembre: 8, settembre: 8,
-        oct: 9, october: 9, octubre: 9, outubro: 9, octobre: 9, ottobre: 9,
-        nov: 10, november: 10, noviembre: 10, novembro: 10, novembre: 10,
-        dec: 11, december: 11, diciembre: 11, dezembro: 11, decembre: 11, dicembre: 11
-    };
-
-    return Number.isInteger(monthMap[normalized]) ? monthMap[normalized] : null;
-}
-
-function resolvePartialHrvDate(monthIndex, day, year = null) {
-    const now = new Date();
-    const resolvedYear = Number.isFinite(year) ? year : now.getFullYear();
-    let parsed = new Date(resolvedYear, monthIndex, day);
-
-    if (!Number.isFinite(year)) {
-        const futureGapDays = (parsed.getTime() - now.getTime()) / 86400000;
-        if (futureGapDays > 30) {
-            parsed = new Date(resolvedYear - 1, monthIndex, day);
-        }
-    }
-
-    parsed.setHours(0, 0, 0, 0);
-    return parsed;
-}
-
-function parseGarminHrvDate(value) {
-    if (!value) return null;
-
-    const normalized = String(value).replace(/\s+/g, ' ').trim();
-    const isoLike = normalized.match(/^(\d{4})[./-](\d{1,2})[./-](\d{1,2})$/);
-    if (isoLike) {
-        const parsed = new Date(Number(isoLike[1]), Number(isoLike[2]) - 1, Number(isoLike[3]));
-        parsed.setHours(0, 0, 0, 0);
-        return parsed;
-    }
-
-    const dayMonthYear = normalized.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})$/);
-    if (dayMonthYear) {
-        const first = Number(dayMonthYear[1]);
-        const second = Number(dayMonthYear[2]);
-        const rawYear = Number(dayMonthYear[3]);
-        const year = rawYear < 100 ? 2000 + rawYear : rawYear;
-        const isMonthFirst = first <= 12 && second > 12;
-        const day = isMonthFirst ? second : first;
-        const month = isMonthFirst ? first : second;
-        const parsed = new Date(year, month - 1, day);
-        parsed.setHours(0, 0, 0, 0);
-        return parsed;
-    }
-
-    const direct = parseDateInput(value);
-    if (direct) {
-        direct.setHours(0, 0, 0, 0);
-        return direct;
-    }
-
-    const compact = normalizeTextToken(normalized);
-
-    const monthFirst = compact.match(/^([a-z]+)\s+(\d{1,2})(?:,?\s*(\d{4}))?$/i);
-    if (monthFirst) {
-        const monthIndex = getHrvMonthIndex(monthFirst[1]);
-        const day = Number.parseInt(monthFirst[2], 10);
-        const year = monthFirst[3] ? Number.parseInt(monthFirst[3], 10) : null;
-        if (monthIndex != null && Number.isFinite(day)) {
-            return resolvePartialHrvDate(monthIndex, day, year);
-        }
-    }
-
-    const dayFirst = compact.match(/^(\d{1,2})\s+([a-z]+)(?:\s+(\d{4}))?$/i);
-    if (dayFirst) {
-        const day = Number.parseInt(dayFirst[1], 10);
-        const monthIndex = getHrvMonthIndex(dayFirst[2]);
-        const year = dayFirst[3] ? Number.parseInt(dayFirst[3], 10) : null;
-        if (monthIndex != null && Number.isFinite(day)) {
-            return resolvePartialHrvDate(monthIndex, day, year);
-        }
-    }
-
-    return null;
-}
-
-function fillMissingHrvDates(entries) {
-    if (!entries.length) return [];
-
-    const resolved = entries.map(entry => ({
-        ...entry,
-        parsedDate: entry.parsedDate instanceof Date ? new Date(entry.parsedDate) : null
-    }));
-
-    const firstKnownIndex = resolved.findIndex(entry => entry.parsedDate);
-    if (firstKnownIndex === -1) {
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-        return resolved.map((entry, index) => ({
-            ...entry,
-            parsedDate: addDays(today, -index)
-        }));
-    }
-
-    for (let index = firstKnownIndex - 1; index >= 0; index--) {
-        resolved[index].parsedDate = addDays(resolved[index + 1].parsedDate, 1);
-    }
-
-    for (let index = firstKnownIndex + 1; index < resolved.length; index++) {
-        if (!resolved[index].parsedDate) {
-            resolved[index].parsedDate = addDays(resolved[index - 1].parsedDate, -1);
-        }
-    }
-
-    return resolved;
-}
-
-function parseGarminHrvCsv(csvText) {
-    const lines = String(csvText || '')
-        .replace(/^\uFEFF/, '')
-        .split(/\r?\n/)
-        .map(line => line.trim())
-        .filter(Boolean);
-
-    if (lines.length < 2) {
-        throw new Error('CSV file is empty or missing data rows.');
-    }
-
-    const delimiter = detectCsvDelimiter(lines[0]);
-    const header = splitCsvLine(lines[0], delimiter).map(normalizeTextToken);
-    const dateIndex = header.findIndex(cell => /(^|\b)(fecha|date|datum|data|giorno|jour|dia|tag)(\b|$)/.test(cell));
-    const nightlyIndex = header.findIndex(cell =>
-        /(vfc|hrv)/.test(cell) && /(noche|night|overnight|nuit|notte|noite|nacht|soir|matin)?/.test(cell)
-    );
-    const referenceIndex = header.findIndex(cell => /(valor de referencia|reference|baseline|referencia|referenz|reference value|valeur de reference|valore di riferimento)/.test(cell));
-    const avg7Index = header.findIndex(cell => /(7).*(average|avg|media|moyenne|promedio|durchschnitt|media móvil|media movel|rolling)/.test(cell));
-
-    const indices = {
-        date: dateIndex >= 0 ? dateIndex : 0,
-        nightly: nightlyIndex >= 0 ? nightlyIndex : 1,
-        reference: referenceIndex >= 0 ? referenceIndex : 2,
-        avg7: avg7Index >= 0 ? avg7Index : 3
-    };
-
-    const rawEntries = [];
-    lines.slice(1).forEach(line => {
-        const cells = splitCsvLine(line, delimiter);
-        const parsedDate = parseGarminHrvDate(cells[indices.date]);
-        const nightly = parseLooseNumber(cells[indices.nightly]);
-        const reference = parseHrvRange(cells[indices.reference]);
-        const avg7 = parseLooseNumber(cells[indices.avg7]);
-
-        if (!Number.isFinite(nightly) || !reference) return;
-
-        rawEntries.push({
-            parsedDate,
-            nightly,
-            referenceLow: reference.low,
-            referenceHigh: reference.high,
-            avg7: Number.isFinite(avg7) ? avg7 : nightly
-        });
-    });
-
-    const entries = fillMissingHrvDates(rawEntries)
-        .filter(entry => entry.parsedDate)
-        .map(entry => ({
-            date: toLocalYMD(entry.parsedDate),
-            nightly: entry.nightly,
-            referenceLow: entry.referenceLow,
-            referenceHigh: entry.referenceHigh,
-            avg7: entry.avg7
-        }));
-
-    if (!entries.length) {
-        throw new Error('No Garmin HRV rows could be parsed from the CSV.');
-    }
-
-    const uniqueEntries = Array.from(new Map(entries.map(entry => [entry.date, entry])).values())
-        .sort((a, b) => a.date.localeCompare(b.date));
-
-    return {
-        importedAt: Date.now(),
-        rangeStart: uniqueEntries[0].date,
-        rangeEnd: uniqueEntries[uniqueEntries.length - 1].date,
-        entries: uniqueEntries
-    };
-}
-
-function loadStoredHrvData() {
-    try {
-        const raw = localStorage.getItem(READINESS_HRV_STORAGE_KEY);
-        if (!raw) return null;
-        const parsed = JSON.parse(raw);
-        if (!parsed || !Array.isArray(parsed.entries) || !parsed.entries.length) return null;
-        return parsed;
-    } catch {
-        return null;
-    }
-}
-
-function saveStoredHrvData(hrvData) {
-    if (!hrvData || !Array.isArray(hrvData.entries) || !hrvData.entries.length) {
-        localStorage.removeItem(READINESS_HRV_STORAGE_KEY);
-        return;
-    }
-    localStorage.setItem(READINESS_HRV_STORAGE_KEY, JSON.stringify(hrvData));
-}
-
 function getHrvLookup() {
-    const stored = loadStoredHrvData();
-    if (!stored) return null;
+    const stored = dashboardHealth.hrv.data;
+    if (!stored?.entries?.length) return null;
 
     const byDate = new Map();
     stored.entries.forEach(entry => {
@@ -1390,6 +1094,88 @@ export function renderDashboardTab(allActivities, dateFilterFrom, dateFilterTo) 
 
     renderRangeSelector();
     renderDashboardContent(allActivities, dateFilterFrom, dateFilterTo);
+    if (dashboardHealth.hrv.status === 'idle') loadDashboardHealth();
+}
+
+function loadDashboardHealth(force = false) {
+    const requestId = ++healthRequestId;
+    if (isDemoMode()) {
+        dashboardHealth = {
+            hrv: { status: 'demo', data: null, error: null },
+            weight: { status: 'demo', data: null, error: null }
+        };
+        renderDashboardWeight();
+        rerenderTrainingReadinessFromDashboardContext();
+        return;
+    }
+
+    dashboardHealth = {
+        hrv: { status: 'loading', data: null, error: null },
+        weight: { status: 'loading', data: null, error: null }
+    };
+    renderDashboardWeight();
+    rerenderTrainingReadinessFromDashboardContext();
+    const today = toLocalYMD(new Date());
+    const update = (kind, render, promise) => {
+        promise.then(data => {
+            if (requestId !== healthRequestId) return;
+            dashboardHealth[kind] = { status: 'ready', data, error: null };
+            render();
+        }).catch(error => {
+            if (requestId !== healthRequestId) return;
+            console.error(`Could not load ${kind}:`, error);
+            dashboardHealth[kind] = { status: 'error', data: null, error: error.message };
+            render();
+        });
+    };
+    update('hrv', rerenderTrainingReadinessFromDashboardContext, fetchDashboardHrv(today, force));
+    update('weight', renderDashboardWeight, fetchDashboardWeight(force));
+}
+
+function renderDashboardWeight() {
+    const status = document.getElementById('dashboard-weight-status');
+    const canvas = document.getElementById('dashboard-weight-chart');
+    const refresh = document.getElementById('dashboard-health-refresh');
+    if (!status || !canvas || !refresh) return;
+    refresh.onclick = () => loadDashboardHealth(true);
+    refresh.hidden = isDemoMode();
+
+    const state = dashboardHealth.weight;
+    const entries = state.data?.entries || [];
+    if (state.status !== 'ready' || !entries.length) {
+        canvas.hidden = true;
+        if (dashboardCharts['dashboard-weight-chart']) {
+            dashboardCharts['dashboard-weight-chart'].destroy();
+            delete dashboardCharts['dashboard-weight-chart'];
+        }
+        status.textContent = state.status === 'demo' ? 'Weight data is not loaded in demo mode.'
+            : state.status === 'error' ? `Weight unavailable: ${state.error}`
+                : state.status === 'ready' ? 'No weight measurements found.'
+                    : 'Loading weight data...';
+        return;
+    }
+
+    const latest = entries[entries.length - 1];
+    status.textContent = `Latest: ${latest.weight.toFixed(1)} kg · ${latest.date}`;
+    canvas.hidden = false;
+    createDashboardChart('dashboard-weight-chart', {
+        type: 'line',
+        data: {
+            labels: entries.map(entry => entry.date),
+            datasets: [{
+                label: 'Weight (kg)',
+                data: entries.map(entry => entry.weight),
+                borderColor: '#286090',
+                backgroundColor: 'rgba(40, 96, 144, 0.12)',
+                tension: 0.2,
+                pointRadius: 1
+            }]
+        },
+        options: {
+            responsive: true,
+            scales: { x: { ticks: { maxTicksLimit: 10 } }, y: { title: { display: true, text: 'kg' } } }
+        }
+    });
 }
 
 function renderRangeSelector() {
@@ -1503,6 +1289,7 @@ function renderDashboardContent(allActivities, dateFilterFrom, dateFilterTo) {
 
     renderDashboardTopline(recentActivities);
     renderDashboardSummary(recentActivities, previousActivities, recentRuns, previousRuns);
+    renderDashboardWeight();
 
     // Render heavy charts in next frame to avoid blocking UI
     requestAnimationFrame(() => {
@@ -1736,7 +1523,7 @@ function getReadinessInjuryPenalty(injuryRisk) {
 }
 
 function getReadinessHrvScore(hrvEntry) {
-    if (!hrvEntry) return null;
+    if (!hrvEntry || !Number.isFinite(hrvEntry.referenceLow) || !Number.isFinite(hrvEntry.referenceHigh)) return null;
 
     const width = Math.max(6, (hrvEntry.referenceHigh || 0) - (hrvEntry.referenceLow || 0));
     const nightly = hrvEntry.nightly;
@@ -1830,7 +1617,7 @@ function buildTrainingReadinessSeries(activities, rangeStart, rangeEnd) {
             : { tsb: 0.30, ctl: 0.22, atl: 0.18, load: 0.15, hrv: 0.15 };
 
         // Default readiness uses TSB, CTL, ATL inverted, and load stability.
-        // HRV is blended in only when the user imports Garmin nightly HRV data.
+        // HRV is blended in only when Garmin supplies a reference range.
         const base01 =
             weights.tsb * tsbScore +
             weights.ctl * ctlScore +
@@ -1932,60 +1719,38 @@ function renderReadinessMetricItem(title, value, metaLine, score01, metricKey, i
 }
 
 /**
- * Combined HRV mini score + import/clear controls (6 mini scores total)
+ * HRV mini score from Garmin.
  */
 function renderReadinessHrvItem(readinessData, hrvEntry) {
-    const hasImportedHrv = Boolean(readinessData.hrvMeta?.entries?.length);
+    const hasHrv = Boolean(readinessData.hrvMeta?.entries?.length);
     const isActive = readinessTimelineMetric === 'hrv';
-    const hrvLabel = hrvEntry ? `${hrvEntry.nightly.toFixed(0)} ms` : 'Not imported';
+    const hrvLabel = hrvEntry ? `${hrvEntry.nightly.toFixed(0)} ms` : 'Not available today';
     const hrvMetaLine = hrvEntry
-        ? `${hrvEntry.referenceLow.toFixed(0)}-${hrvEntry.referenceHigh.toFixed(0)} ref · +${hrvEntry.points.toFixed(1)} pts`
-        : formatHrvImportSummary(readinessData.hrvMeta);
+        ? Number.isFinite(hrvEntry.referenceLow) && Number.isFinite(hrvEntry.referenceHigh)
+            ? `${hrvEntry.referenceLow.toFixed(0)}-${hrvEntry.referenceHigh.toFixed(0)} ref · +${hrvEntry.points.toFixed(1)} pts`
+            : 'Garmin reference range unavailable'
+        : formatHrvSummary(readinessData.hrvMeta);
     const score01 = hrvEntry?.score ?? 0.5;
     const tone = getReadinessMetricTone(score01);
     const stateClass = isActive ? ' readiness-metric-item--active' : '';
-    const disabledClass = hasImportedHrv ? '' : ' readiness-metric-item--disabled';
-    const interactiveAttr = hasImportedHrv ? ' data-readiness-metric="hrv" role="button" tabindex="0"' : '';
+    const disabledClass = hasHrv ? '' : ' readiness-metric-item--disabled';
+    const interactiveAttr = hasHrv ? ' data-readiness-metric="hrv" role="button" tabindex="0"' : '';
 
     return `
         <div class="readiness-metric-item readiness-metric-item--switch${stateClass}${disabledClass}" style="border:1px solid ${tone.color}33;background:${tone.color}10;display:flex;flex-direction:column;gap:0.35rem;"${interactiveAttr}>
             <div class="readiness-metric-label" style="color:${tone.color};">HRV</div>
             <div class="readiness-metric-value">${hrvLabel}</div>
-            <small style="color:${tone.color};">${hrvMetaLine}</small>
-            <div style="display:flex;gap:0.4rem;flex-wrap:wrap;align-items:center;margin-top:0.15rem;">
-                <label style="display:inline-flex;align-items:center;justify-content:center;padding:0.35rem 0.55rem;border:1px solid #4f46e533;border-radius:999px;cursor:pointer;background:#fff;color:#2f3b52;font-size:0.7rem;font-weight:600;">
-                    <span>Import CSV</span>
-                    <input id="readiness-hrv-file" type="file" accept=".csv,text/csv" style="display:none;">
-                </label>
-                <button id="readiness-hrv-clear" type="button" style="padding:0.35rem 0.55rem;border:1px solid #d0d7e2;border-radius:999px;background:#fff;cursor:pointer;font-size:0.7rem;font-weight:600;${hasImportedHrv ? '' : 'display:none;'}">Clear</button>
-            </div>
+            <small id="readiness-hrv-feedback" style="color:${tone.color};">${hrvMetaLine}</small>
         </div>
     `;
 }
 
-function renderReadinessHrvControlCard(readinessData) {
-    const hasImportedHrv = Boolean(readinessData.hrvMeta?.entries?.length);
-    return `
-        <div class="readiness-metric-item" style="border:1px solid #4f46e533;background:#4f46e510;display:flex;flex-direction:column;gap:0.45rem;">
-            <div class="readiness-metric-label" style="color:#4f46e5;">Optional HRV Input</div>
-            <small id="readiness-hrv-feedback" style="color:#4f46e5;line-height:1.35;">${formatHrvImportSummary(readinessData.hrvMeta)}</small>
-            <div style="display:flex;gap:0.4rem;flex-wrap:wrap;align-items:center;">
-                <label style="display:inline-flex;align-items:center;justify-content:center;padding:0.45rem 0.65rem;border:1px solid #4f46e533;border-radius:999px;cursor:pointer;background:#fff;color:#2f3b52;font-size:0.74rem;font-weight:600;">
-                    <span>Import CSV</span>
-                    <input id="readiness-hrv-file" type="file" accept=".csv,text/csv" style="display:none;">
-                </label>
-                <button id="readiness-hrv-clear" type="button" style="padding:0.45rem 0.65rem;border:1px solid #d0d7e2;border-radius:999px;background:#fff;cursor:pointer;font-size:0.74rem;font-weight:600;${hasImportedHrv ? '' : 'display:none;'}">Clear</button>
-            </div>
-        </div>
-    `;
-}
-
-function formatHrvImportSummary(hrvMeta) {
-    if (!hrvMeta?.entries?.length) {
-        return 'Optional: import Garmin nightly HRV CSV to blend HRV into readiness.';
-    }
-
-    return `HRV imported: ${hrvMeta.entries.length} nights · ${hrvMeta.rangeStart} to ${hrvMeta.rangeEnd}`;
+function formatHrvSummary(hrvMeta) {
+    if (dashboardHealth.hrv.status === 'loading' || dashboardHealth.hrv.status === 'idle') return 'Loading Garmin HRV...';
+    if (dashboardHealth.hrv.status === 'error') return 'Garmin HRV unavailable.';
+    if (dashboardHealth.hrv.status === 'demo') return 'Garmin HRV is not loaded in demo mode.';
+    if (!hrvMeta?.entries?.length) return 'No Garmin HRV in the last 28 days.';
+    return `Garmin: ${hrvMeta.entries.length} nights in the last 28 days.`;
 }
 
 function rerenderTrainingReadinessFromDashboardContext() {
@@ -1995,40 +1760,6 @@ function rerenderTrainingReadinessFromDashboardContext() {
         dashboardRenderContext.dateFilterTo
     );
     renderTrainingReadiness(dashboardRenderContext.allActivities, startDate, endDate);
-}
-
-function setupReadinessHrvControls() {
-    const fileInput = document.getElementById('readiness-hrv-file');
-    const clearButton = document.getElementById('readiness-hrv-clear');
-    const feedback = document.getElementById('readiness-hrv-feedback');
-    if (!fileInput || fileInput.dataset.listenerReady) return;
-
-    fileInput.dataset.listenerReady = '1';
-    fileInput.addEventListener('change', async event => {
-        const file = event.target.files?.[0];
-        if (!file) return;
-
-        try {
-            const text = await file.text();
-            const parsed = parseGarminHrvCsv(text);
-            saveStoredHrvData(parsed);
-            rerenderTrainingReadinessFromDashboardContext();
-        } catch (error) {
-            if (feedback) {
-                feedback.textContent = error?.message || 'Could not parse Garmin HRV CSV.';
-                feedback.style.color = '#e74c3c';
-            }
-        } finally {
-            fileInput.value = '';
-        }
-    });
-
-    if (clearButton) {
-        clearButton.addEventListener('click', () => {
-            saveStoredHrvData(null);
-            rerenderTrainingReadinessFromDashboardContext();
-        });
-    }
 }
 
 function setupReadinessMetricSwitcher(readinessData) {
@@ -2099,11 +1830,6 @@ function renderReadinessGauge(score, readinessData) {
     const ctlStatus = getCtlStatus(ctl, readinessData.sortedActivities, readinessData.profile);
     const atlStatus = getAtlStatus(atl, ctl);
     const tsbStatus = getTsbStatus(tsb, readinessData.profile);
-    const hrv = parts.hrv;
-    const hrvLabel = hrv ? `${hrv.nightly.toFixed(0)} ms` : 'Not imported';
-    const hrvMetaLine = hrv
-        ? `${hrv.referenceLow.toFixed(0)}-${hrv.referenceHigh.toFixed(0)} ref · +${hrv.points.toFixed(1)} pts`
-        : 'Optional Garmin CSV import';
     const hasHrvSeries = readinessData.breakdown.some(part => part?.hrv);
     if (readinessTimelineMetric === 'hrv' && !hasHrvSeries) {
         readinessTimelineMetric = 'readiness';
@@ -2144,12 +1870,13 @@ function renderReadinessGauge(score, readinessData) {
         ${renderReadinessMetricItem('ATL (Fatigue)', atl.toFixed(1), `${atlStatus.label} · +${parts.atl.points.toFixed(1)} pts`, 1 - parts.atl.fatigueScore, 'atl', readinessTimelineMetric === 'atl')}
         ${renderReadinessMetricItem('Injury Risk', Number.isFinite(risk) ? risk.toFixed(3) : '–', injuryToneLabel, parts.injury.score, 'injury', readinessTimelineMetric === 'injury')}
         ${renderReadinessMetricItem('Recovery Hours', `${recovery}h`, `${describeRecoveryHours(recovery, tsb).split('.')[0]}.`, normalize01(1 - (recovery / 96)), 'recovery', readinessTimelineMetric === 'recovery')}
-        ${renderReadinessHrvItem(readinessData, hrv)}
+        ${renderReadinessHrvItem(readinessData, parts.hrv)}
     </div>
 `;
 
     setupReadinessMetricSwitcher(readinessData);
-    setupReadinessHrvControls();
+    const feedback = document.getElementById('readiness-hrv-feedback');
+    if (feedback && dashboardHealth.hrv.status === 'error') feedback.textContent = `Garmin HRV unavailable: ${dashboardHealth.hrv.error}`;
 }
 
 function getReadinessTimelineSpec(metricKey, data, visibleIndices) {

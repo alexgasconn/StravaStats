@@ -2,6 +2,7 @@
 import { showLoading, handleError, hideLoading } from './ui.js';
 import { loadDemoData } from '../demo/index.js';
 import { clearCachedActivities } from '../services/activity-cache.js';
+import { clearDashboardHealthCache } from '../services/dashboard-health.js';
 
 const REDIRECT_URI = window.location.origin + window.location.pathname;
 
@@ -56,6 +57,7 @@ export async function logout() {
     localStorage.removeItem('strava_gears_timestamp');
     localStorage.removeItem('dashboard_filters');
     localStorage.removeItem('dashboard_readiness_hrv');
+    clearDashboardHealthCache();
     // Also clear demo data
     try { sessionStorage.removeItem('strava_demo_mode'); } catch (_e) { }
     localStorage.removeItem('strava_demo_mode');

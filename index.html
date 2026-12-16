@@ -177,12 +177,12 @@
                     with Strava</button>
                 <button id="demo-button" aria-label="Try demo with 250 sample activities"
                     style="flex: 1; min-width: 200px; background-color: #666;">Try Demo</button>
-                <button id="garmin-button" class="hidden" style="flex: 1; min-width: 200px; background-color: #286090;">Test Garmin (local)</button>
+                <button id="garmin-button" class="hidden" style="flex: 1; min-width: 200px; background-color: #286090;">Connect with Garmin</button>
             </div>
-            <p id="garmin-note" class="hidden">Garmin test: activity summaries only; FIT details, routes, health, profile and gear are not imported.</p>
+            <p id="garmin-note" class="hidden">Garmin: activity summaries and the last 28 days of HRV; FIT details, routes, profile and gear are not imported.</p>
             <div class="privacy-policy" style="margin-top:1em; font-size:0.85em; color:#888; line-height:1.5;">
-                <strong>Privacy Notice:</strong> Activity data is cached in this browser. The Garmin test
-                contacts Garmin through the local server. Protect access to this device.
+                <strong>Privacy Notice:</strong> Garmin and weight data configured on this server are publicly
+                accessible. Activity and health data are cached in this browser.
             </div>
         </div>
 
@@ -653,6 +653,13 @@
                     <div id="dashboard-topline" class="dashboard-topline" aria-live="polite"></div>
 
                     <div id="dashboard-summary" class="dashboard-summary-grid"></div>
+
+                    <div class="chart-container">
+                        <h3>Body Weight</h3>
+                        <p id="dashboard-weight-status" aria-live="polite">Loading weight data...</p>
+                        <button id="dashboard-health-refresh" type="button">Refresh HRV and weight</button>
+                        <canvas id="dashboard-weight-chart" height="180"></canvas>
+                    </div>
 
                     <div class="chart-container">
                         <h3>TSS Tracking</h3>

@@ -26,7 +26,7 @@ STRAVA_CLIENT_ID=your_strava_client_id
 STRAVA_CLIENT_SECRET=your_strava_client_secret
 ```
 
-These two variables are the only ones declared in `.env.example`. Do not commit `.env.local`.
+Do not commit `.env.local`.
 The local server blocks HTTP access to `.env` and `.env.*` files, but other servers
 or deployment configurations may not. Never expose these files publicly.
 
@@ -46,18 +46,27 @@ npm run dev
 
 Open the local URL printed by the dev server, then click Connect with Strava.
 
-### Garmin activity summary test (local only)
+### Garmin and weight dashboard
 
 Add `GARMIN_API_KEY` to the ignored `.env.local` file, restart the server, and
-open the printed `http://127.0.0.1:3001` URL. Click **Test Garmin (local)**.
+open the printed `http://127.0.0.1:3001` URL. Click **Connect with Garmin**.
 The key and temporary token stay on the server. Activity summaries for all
 sports are downloaded in pages of 100, up to 5,000 activities, and cached in
-the browser. Refresh downloads them again. Signing out clears the cache.
+the browser. The dashboard reads the last 28 days of Garmin HRV and the weight
+history from the published Google Sheet. HRV and weight are cached in the
+browser for one hour; **Refresh HRV and weight** reloads them. Signing out
+clears these caches.
 
-This experimental mode imports summaries only: FIT files, detailed metrics,
-GPS routes, health data, profile and gear are not imported. Activity details
-show the cached summary. The Garmin endpoint is available only in the local
-development server, not in the deployed Vercel API.
+This mode imports activity summaries only: FIT files, detailed activity
+metrics, GPS routes, profile and gear are not imported. Activity details show
+the cached summary. The dashboard's HRV score is used only when Garmin returns
+a reference range.
+
+For Vercel, configure `GARMIN_API_KEY` as a server environment variable for
+the intended deployment environment and redeploy. **The Garmin activities,
+HRV and published weight data endpoints have no access control: anyone who can
+reach the deployment can read their responses.** Never use this deployment for
+private data without adding access protection.
 
 Keep `.env.local` and browser storage private. The server validates TLS
 certificates; if a corporate proxy requires a custom CA, configure Node's
