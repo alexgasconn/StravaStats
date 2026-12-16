@@ -75,6 +75,7 @@ function applyIndoorSwimPool20mCorrection(activities, userProfile = {}) {
     }
 
     activities.forEach(activity => {
+        if (activity.source === 'garmin') return;
         if (!isIndoorPoolSwim(activity)) return;
         if (!isDateOnOrBeforeCutoff(activity, INDOOR_SWIM_CORRECTION_CUTOFF)) return;
 

@@ -132,6 +132,7 @@
 
     <!-- Analytics -->
     <script>(function (w, d, s, l, i) {
+            if (['localhost', '127.0.0.1'].includes(w.location.hostname)) return;
             w[l] = w[l] || []; w[l].push({
                 'gtm.start':
                     new Date().getTime(), event: 'gtm.js'
@@ -140,16 +141,22 @@
                     'https://www.googletagmanager.com/gtm.js?id=' + i + dl; f.parentNode.insertBefore(j, f);
         })(window, document, 'script', 'dataLayer', 'GTM-N7K8NCB5');</script>
 
-    <script async src="https://www.googletagmanager.com/gtag/js?id=G-H12FLB7QEC"></script>
     <script>
-        window.dataLayer = window.dataLayer || [];
-        function gtag() { dataLayer.push(arguments); }
-        gtag('js', new Date());
-
-        gtag('config', 'G-H12FLB7QEC');
+        if (!['localhost', '127.0.0.1'].includes(window.location.hostname)) {
+            const analytics = document.createElement('script');
+            analytics.async = true;
+            analytics.src = 'https://www.googletagmanager.com/gtag/js?id=G-H12FLB7QEC';
+            document.head.appendChild(analytics);
+            window.dataLayer = window.dataLayer || [];
+            function gtag() { dataLayer.push(arguments); }
+            gtag('js', new Date());
+            gtag('config', 'G-H12FLB7QEC');
+            const insights = document.createElement('script');
+            insights.defer = true;
+            insights.src = '/_vercel/insights/script.js';
+            document.head.appendChild(insights);
+        }
     </script>
-
-    <script defer src="/_vercel/insights/script.js"></script>
 </head>
 
 
@@ -170,10 +177,12 @@
                     with Strava</button>
                 <button id="demo-button" aria-label="Try demo with 250 sample activities"
                     style="flex: 1; min-width: 200px; background-color: #666;">Try Demo</button>
+                <button id="garmin-button" class="hidden" style="flex: 1; min-width: 200px; background-color: #286090;">Test Garmin (local)</button>
             </div>
+            <p id="garmin-note" class="hidden">Garmin test: activity summaries only; FIT details, routes, health, profile and gear are not imported.</p>
             <div class="privacy-policy" style="margin-top:1em; font-size:0.85em; color:#888; line-height:1.5;">
-                <strong>Privacy Notice:</strong> Your Strava data is processed in your browser only.
-                Nothing is stored or sent to any server.
+                <strong>Privacy Notice:</strong> Activity data is cached in this browser. The Garmin test
+                contacts Garmin through the local server. Protect access to this device.
             </div>
         </div>
 

@@ -1,13 +1,9 @@
-// Local dev only: corporate proxies use self-signed CA certs that Node.js doesn't trust.
-// This flag is safe here because this file is never executed in production (Vercel runs the
-// api/ handlers directly). Never set this in production code.
-process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
-
 import { createServer } from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fetchGarminActivities, GarminError } from './garmin-client.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -144,6 +140,28 @@ async function handleApi(req, res, url) {
     return;
   }
 
+  if (apiName === 'garmin-activities') {
+    const expectedOrigin = `http://127.0.0.1:${port}`;
+    if (req.method !== 'POST' || req.headers.host !== `127.0.0.1:${port}` ||
+        req.headers.origin !== expectedOrigin || req.headers['content-type'] !== 'application/json') {
+      res.writeHead(403, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(JSON.stringify({ error: 'Garmin is available only from the local application' }));
+      return;
+    }
+    try {
+      const result = await fetchGarminActivities(process.env.GARMIN_API_KEY);
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(JSON.stringify(result));
+    } catch (error) {
+      console.error('[api:garmin-activities]', error.message);
+      const headers = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' };
+      if (error instanceof GarminError && error.retryAfter) headers['retry-after'] = error.retryAfter;
+      res.writeHead(error instanceof GarminError ? error.status : 502, headers);
+      res.end(JSON.stringify({ error: error instanceof GarminError ? error.message : 'Garmin connection failed' }));
+    }
+    return;
+  }
+
   const apiPath = path.join(apiDir, `${apiName}.js`);
   if (!apiPath.startsWith(apiDir) || !existsSync(apiPath)) {
     res.writeHead(404, { 'content-type': 'application/json; charset=utf-8' });
@@ -187,6 +205,13 @@ async function handleApi(req, res, url) {
 async function serveFile(res, filePath) {
   const resolvedPath = path.resolve(filePath);
   if (!resolvedPath.startsWith(rootDir)) {
+    res.writeHead(403);
+    res.end('Forbidden');
+    return;
+  }
+
+  const pathParts = path.relative(rootDir, resolvedPath).split(path.sep);
+  if (pathParts.some(part => /^\.env(?:\.|$)/i.test(part.replace(/[. ]+$/, '')))) {
     res.writeHead(403);
     res.end('Forbidden');
     return;

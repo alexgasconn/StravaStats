@@ -6,8 +6,14 @@
     <title>Activity Details</title>
     <meta name="viewport" content="width=device-width, initial-scale=1">
 
-    <!-- Vercel Analytics -->
-    <script defer src="/_vercel/insights/script.js"></script>
+    <script>
+        if (!['localhost', '127.0.0.1'].includes(window.location.hostname)) {
+            const analytics = document.createElement('script');
+            analytics.defer = true;
+            analytics.src = '/_vercel/insights/script.js';
+            document.head.appendChild(analytics);
+        }
+    </script>
 </head>
 
 <body>
@@ -32,6 +38,32 @@
 
                 if (!activityId) {
                     throw new Error('No activity ID provided');
+                }
+
+                if (sessionStorage.getItem('garmin_mode') === 'true') {
+                    const { getCachedActivities } = await import('../js/services/activity-cache.js');
+                    const cached = await getCachedActivities();
+                    const activity = cached?.activities?.find(a => a.source === 'garmin' && String(a.id) === String(activityId));
+                    if (!activity) throw new Error('Garmin activity summary is not available in the local cache');
+                    const container = document.querySelector('body > div');
+                    container.replaceChildren();
+                    const title = document.createElement('h2');
+                    title.textContent = activity.name;
+                    container.append(title);
+                    for (const [label, value] of [
+                        ['Sport', activity.sport_type],
+                        ['Date', activity.start_date_local],
+                        ['Distance', `${((activity.distance || 0) / 1000).toFixed(2)} km`],
+                        ['Duration', `${Math.round((activity.moving_time || 0) / 60)} min`]
+                    ]) {
+                        const line = document.createElement('p');
+                        line.textContent = `${label}: ${value}`;
+                        container.append(line);
+                    }
+                    const note = document.createElement('p');
+                    note.textContent = 'Garmin test: summary only. FIT details and routes are not available.';
+                    container.append(note);
+                    return;
                 }
 
                 // Get auth token

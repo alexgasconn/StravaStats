@@ -60,7 +60,7 @@ export function handleError(message, error) {
     hideLoading();
     // Detect Strava forbidden API error and show a helpful Spanish popup
     const errMsg = (error && (error.message || error.toString())) || '';
-    if (errMsg.includes('Strava API: Forbidden') || /forbidden|403/i.test(errMsg)) {
+    if (!/garmin/i.test(errMsg) && (errMsg.includes('Strava API: Forbidden') || /forbidden|403/i.test(errMsg))) {
         const demoBtn = document.getElementById('demo-button');
         const koFiUrl = 'https://ko-fi.com/alexgn/goal?g=0';
         // If modal exists, use it
@@ -107,7 +107,7 @@ export function handleError(message, error) {
         return;
     }
 
-    alert(`Error: ${message}. Check console for details.`);
+    alert(`Error: ${message}. ${errMsg || 'Check console for details.'}`);
 }
 
 export function setupDashboard(activities) {

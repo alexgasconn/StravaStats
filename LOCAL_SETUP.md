@@ -27,6 +27,8 @@ STRAVA_CLIENT_SECRET=your_strava_client_secret
 ```
 
 These two variables are the only ones declared in `.env.example`. Do not commit `.env.local`.
+The local server blocks HTTP access to `.env` and `.env.*` files, but other servers
+or deployment configurations may not. Never expose these files publicly.
 
 ## Run Locally
 
@@ -43,6 +45,23 @@ npm run dev
 - Listens on `PORT` (default `3001`). Override with `PORT=4000 npm run dev`.
 
 Open the local URL printed by the dev server, then click Connect with Strava.
+
+### Garmin activity summary test (local only)
+
+Add `GARMIN_API_KEY` to the ignored `.env.local` file, restart the server, and
+open the printed `http://127.0.0.1:3001` URL. Click **Test Garmin (local)**.
+The key and temporary token stay on the server. Activity summaries for all
+sports are downloaded in pages of 100, up to 5,000 activities, and cached in
+the browser. Refresh downloads them again. Signing out clears the cache.
+
+This experimental mode imports summaries only: FIT files, detailed metrics,
+GPS routes, health data, profile and gear are not imported. Activity details
+show the cached summary. The Garmin endpoint is available only in the local
+development server, not in the deployed Vercel API.
+
+Keep `.env.local` and browser storage private. The server validates TLS
+certificates; if a corporate proxy requires a custom CA, configure Node's
+`NODE_EXTRA_CA_CERTS` rather than disabling certificate validation.
 
 ### Demo mode (no Strava account required)
 

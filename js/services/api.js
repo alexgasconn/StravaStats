@@ -74,7 +74,8 @@ async function handleApiResponse(response) {
         const contentType = response.headers.get('content-type') || '';
         if (contentType.includes('application/json')) {
             const result = await response.json();
-            throw new Error(result.error || `API call failed (${response.status})`);
+            const retryAfter = response.status === 429 ? response.headers.get('retry-after') : null;
+            throw new Error(`${result.error || `API call failed (${response.status})`}${retryAfter ? ` (Retry-After: ${retryAfter})` : ''}`);
         }
         throw new Error(`API call failed (${response.status} ${response.statusText})`);
     }
@@ -90,6 +91,19 @@ export async function fetchAllActivities() {
     // If in demo mode, return demo data
     if (isDemoMode()) {
         return getDemoActivities();
+    }
+
+    if (sessionStorage.getItem('garmin_mode') === 'true') {
+        const response = await fetch('/api/garmin-activities', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            cache: 'no-store'
+        });
+        const result = await handleApiResponse(response);
+        if (result.limitReached) {
+            alert('Garmin import reached the 5,000-activity limit; older activities are not included.');
+        }
+        return result.activities;
     }
 
     const response = await fetch('/api/strava-activities', {
@@ -137,6 +151,7 @@ export function renderAthleteProfile(athlete) {
 }
 
 export async function fetchAthleteData() {
+    if (sessionStorage.getItem('garmin_mode') === 'true') return null;
     // Check cache first with 24h TTL
     const cacheKey = 'strava_athlete_data';
     const cached = getFromCache(cacheKey, 'athlete');
@@ -176,6 +191,7 @@ export async function fetchAthleteData() {
 }
 
 export async function fetchTrainingZones() {
+    if (sessionStorage.getItem('garmin_mode') === 'true') return null;
     // Check cache first with 24h TTL
     const cacheKey = 'strava_training_zones';
     const cached = getFromCache(cacheKey, 'zones');

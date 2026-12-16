@@ -65,6 +65,8 @@ document.addEventListener('DOMContentLoaded', () => {
     // --- DOM REFERENCES ---
     const loginButton = document.getElementById('login-button');
     const demoButton = document.getElementById('demo-button');
+    const garminButton = document.getElementById('garmin-button');
+    const garminNote = document.getElementById('garmin-note');
     const logoutButton = document.getElementById('logout-button');
     const refreshButton = document.getElementById('refresh-button');
 
@@ -484,6 +486,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // --- INITIALIZATION ---
     async function initializeApp(tokenData) {
+        const garminMode = sessionStorage.getItem('garmin_mode') === 'true';
+        const cacheVersion = garminMode ? `${CACHE_VERSION}-garmin` : CACHE_VERSION;
         const t0 = Date.now();
         const elapsed = () => `${((Date.now() - t0) / 1000).toFixed(1)}s elapsed`;
         showLoading('Preparing dashboard...', 2, elapsed());
@@ -495,7 +499,7 @@ document.addEventListener('DOMContentLoaded', () => {
             showLoading('Checking local cache...', progress, elapsed());
 
             const cachedActivities = await getCachedActivities({
-                cacheVersion: CACHE_VERSION,
+                cacheVersion,
                 maxAgeMs: 60 * 60 * 1000
             });
 
@@ -504,19 +508,19 @@ document.addEventListener('DOMContentLoaded', () => {
                 activities = cachedActivities.activities;
                 progress = 40;
                 showLoading(`Activities loaded from cache (${activities.length})`, progress, elapsed());
-                if (!isDemoMode()) {
+                if (!isDemoMode() && !garminMode) {
                     console.log(`[Strava] Activities loaded from cache (${activities.length}):`, activities);
                 }
             } else {
-                showLoading('Downloading activities from Strava...', 18, elapsed());
+                showLoading(`Downloading activities from ${garminMode ? 'Garmin' : 'Strava'}...`, 18, elapsed());
                 activities = await fetchAllActivities();
                 progress = 40;
                 showLoading(`Activities downloaded (${activities.length})`, progress, elapsed());
-                if (!isDemoMode()) {
+                if (!isDemoMode() && !garminMode) {
                     console.log(`[Strava] Activities downloaded from API (${activities.length}):`, activities);
                 }
                 // Cache the raw Strava payload. Preprocessing mutates activity objects and runs on every load.
-                await saveCachedActivities(activities, CACHE_VERSION);
+                await saveCachedActivities(activities, cacheVersion);
             }
 
             // Phase 2: Load athlete, zones, and gears (40% -> 90%)
@@ -588,9 +592,9 @@ document.addEventListener('DOMContentLoaded', () => {
             showLoading('Processing and enriching activities...', progress, elapsed());
 
             // Phase 3: Preprocess activities (90% -> 100%)
-            const preprocessed = await preprocessActivities(activities, athlete, zones, gears);
+            const preprocessed = await preprocessActivities(activities, athlete || {}, zones, gears);
             allActivities = preprocessed;
-            if (!isDemoMode()) {
+            if (!isDemoMode() && !garminMode) {
                 console.log(`[Strava] Preprocessed activities (${allActivities.length}):`, allActivities);
                 console.log('[Strava] Summary:', {
                     total: allActivities.length,
@@ -605,6 +609,7 @@ document.addEventListener('DOMContentLoaded', () => {
             showLoading('Finalizing UI...', progress, elapsed());
 
             setupDashboard(allActivities);
+            if (garminMode) document.getElementById('athlete-name').textContent = 'StravaStats · Garmin test';
             loadFilterState();
             populateGearFilters();
             renderRunAnalysisTab(allActivities, dateFilterFrom, dateFilterTo, runGearFilter, runRollingWindow);
@@ -624,7 +629,8 @@ document.addEventListener('DOMContentLoaded', () => {
     async function refreshActivities() {
         const t0 = Date.now();
         const elapsed = () => `${((Date.now() - t0) / 1000).toFixed(1)}s elapsed`;
-        showLoading('Refreshing activities from Strava...', 20, elapsed());
+        const garminMode = sessionStorage.getItem('garmin_mode') === 'true';
+        showLoading(`Refreshing activities from ${garminMode ? 'Garmin' : 'Strava'}...`, 20, elapsed());
         try {
             const activities = await fetchAllActivities();
             const athlete = await fetchAthleteData();
@@ -640,10 +646,10 @@ document.addEventListener('DOMContentLoaded', () => {
             }
 
             // Cache the raw Strava payload before preprocessing mutates activity objects.
-            await saveCachedActivities(activities, CACHE_VERSION);
+            await saveCachedActivities(activities, garminMode ? `${CACHE_VERSION}-garmin` : CACHE_VERSION);
 
             // Keep refresh aligned with initial load: preprocessing is rebuilt from raw activities.
-            allActivities = await preprocessActivities(activities, athlete, zones, gears);
+            allActivities = await preprocessActivities(activities, athlete || {}, zones, gears);
             showLoading(`Rebuilding views (${allActivities.length} activities)...`, 80, elapsed());
 
             // Reset rendered state so tabs re-render with fresh data
@@ -669,6 +675,16 @@ document.addEventListener('DOMContentLoaded', () => {
     if (demoButton) demoButton.addEventListener('click', () => {
         loginWithDemo(initializeApp);
     });
+    if (garminButton && window.location.hostname === '127.0.0.1') {
+        garminButton.classList.remove('hidden');
+        garminNote?.classList.remove('hidden');
+        garminButton.addEventListener('click', async () => {
+            sessionStorage.removeItem('strava_demo_mode');
+            localStorage.removeItem('strava_demo_mode');
+            sessionStorage.setItem('garmin_mode', 'true');
+            await initializeApp();
+        });
+    }
     if (logoutButton) logoutButton.addEventListener('click', logout);
     if (refreshButton) refreshButton.addEventListener('click', refreshActivities);
     // Ko-fi integration removed

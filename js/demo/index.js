@@ -52,7 +52,8 @@ export async function loadDemoData() {
     let activities = null;
     try {
         const cached = await getCachedActivities({ cacheVersion: null, maxAgeMs: Infinity });
-        if (cached && Array.isArray(cached.activities) && cached.activities.length) {
+        if (cached && Array.isArray(cached.activities) && cached.activities.length &&
+            cached.activities[0].source !== 'garmin') {
             activities = cached.activities;
         }
     } catch (err) {

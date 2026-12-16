@@ -18,6 +18,7 @@ async function getStravaClientId() {
 
 export async function redirectToStrava() {
     try {
+        sessionStorage.removeItem('garmin_mode');
         const clientId = await getStravaClientId();
         const scope = 'read,activity:read_all,profile:read_all';
         const authUrl = `https://www.strava.com/oauth/authorize?client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent(REDIRECT_URI)}&response_type=code&scope=${encodeURIComponent(scope)}`;
@@ -28,8 +29,9 @@ export async function redirectToStrava() {
 }
 
 export async function logout() {
+    const garminMode = sessionStorage.getItem('garmin_mode') === 'true';
     const tokenDataRaw = localStorage.getItem('strava_tokens');
-    if (tokenDataRaw) {
+    if (tokenDataRaw && !garminMode) {
         const tokenData = JSON.parse(tokenDataRaw);
         // Only try deauth if not a demo token
         if (!tokenData.access_token?.startsWith('demo_')) {
@@ -44,6 +46,7 @@ export async function logout() {
         }
     }
     localStorage.removeItem('strava_tokens');
+    sessionStorage.removeItem('garmin_mode');
     await clearCachedActivities();
     localStorage.removeItem('strava_athlete_data');
     localStorage.removeItem('strava_athlete_data_timestamp');
@@ -102,6 +105,7 @@ async function getTokensFromCode(code) {
 
 export async function loginWithDemo(onAuthenticated) {
     try {
+        sessionStorage.removeItem('garmin_mode');
         showLoading('Loading demo data with cached activities...');
         await loadDemoData();
 
@@ -121,6 +125,10 @@ export async function loginWithDemo(onAuthenticated) {
 }
 
 export async function handleAuth(onAuthenticated) {
+    if (sessionStorage.getItem('garmin_mode') === 'true') {
+        await onAuthenticated();
+        return;
+    }
     const params = new URLSearchParams(window.location.search);
     const code = params.get('code');
 
